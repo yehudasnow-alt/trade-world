@@ -266,6 +266,96 @@ def process(s: Session, now: Optional[datetime] = None, only: Optional[list[int]
     return n
 
 
+# ---------------- catch-up after the computer was off ----------------
+def _bar_fill(o: PaperOrder, b) -> Optional[tuple[float, bool]]:
+    """The price a day's bar gave this order, and whether it was at the open (a gap) or during the day."""
+    if o.kind == "market":
+        return b.o, True
+    up = (o.kind == "limit") == (o.side == "sell")  # sell limit and buy stop wait for a rise
+    if up:
+        return (b.o, True) if b.o >= o.trigger else ((o.trigger, False) if b.h >= o.trigger else None)
+    return (b.o, True) if b.o <= o.trigger else ((o.trigger, False) if b.l <= o.trigger else None)
+
+
+def _catch_order(o: PaperOrder) -> tuple[int, int]:
+    """Within one missed day: what the open filled first, then buys, then stops before targets (the cautious
+    assumption when one bar touched both; the bar does not say which came first)."""
+    if o.kind == "market":
+        return (0, o.id)
+    return (1 if o.side == "buy" else 2 if o.kind == "stop" else 3, o.id)
+
+
+def catch_up(s: Session, now: Optional[datetime] = None) -> dict:
+    """While the app was closed nobody watched the orders. Replay every finished session since the last check on
+    its daily bar (open, high, low, close), the way a broker would have filled them, and record each day's value."""
+    from .db import PriceBar
+    now = (now or clock.now_ny()).astimezone(clock.NY)
+    if _demo(s):
+        return {"days": 0, "filled": 0}
+    a = account(s)
+    last = clock.last_session(now)  # the last session that has finished: today only once it closed
+    if last == now.date() and clock.session_state(now) == "open":
+        last = clock.prev_trading_day(last)
+    from .db import kv_set
+    mark_key = f"paper.checked.{a.id}"
+    seen = kv_get(s, mark_key)
+    first_ts = s.scalars(select(PaperOrder.ts).where(PaperOrder.account_id == a.id, PaperOrder.status.in_(OPEN_STATES))
+                         .order_by(PaperOrder.ts)).first()
+    if seen:
+        d = clock.next_trading_day(datetime.fromisoformat(seen).date())
+    elif first_ts is not None:
+        d = first_ts.replace(tzinfo=timezone.utc).astimezone(clock.NY).date()
+        d = d if clock.is_trading_day(d) else clock.next_trading_day(d)
+    else:
+        kv_set(s, mark_key, last.isoformat())
+        return {"days": 0, "filled": 0}
+    days = filled = 0
+    while d <= last:
+        if s.scalars(select(PriceBar.day).where(PriceBar.day == d).limit(1)).first() is None:
+            if s.scalars(select(PriceBar.day).where(PriceBar.day > d).limit(1)).first() is None:
+                break  # this day's bars are not in yet: try again on the next catch-up
+            kv_set(s, mark_key, d.isoformat())  # a hole in the history (later days are in): move on
+            d = clock.next_trading_day(d)
+            continue
+        opened = datetime.combine(d, clock.OPEN, tzinfo=clock.NY)
+        closed = datetime.combine(d, clock.CLOSE, tzinfo=clock.NY)
+        progressed = True
+        while progressed:  # a buy that fills wakes its stop and target, which may fill the same day
+            progressed = False
+            todo = [o for o in s.scalars(select(PaperOrder).where(PaperOrder.account_id == a.id, PaperOrder.status == "pending"))
+                    if o.parent_id is not None or _utc(o.ts) < _utc(closed)]  # a stop/target lives from its buy's fill
+            for o in sorted(todo, key=_catch_order):
+                if o.status != "pending":
+                    continue
+                if o.kind == "market" and _utc(o.ts) >= _utc(opened) and o.parent_id is None:
+                    continue  # placed during this session while the app ran: it would have filled live; next open otherwise
+                b = s.get(PriceBar, (o.ticker, d))
+                if b is None:
+                    continue
+                hit = _bar_fill(o, b)
+                if hit is None:
+                    continue
+                px, at_open = hit
+                _fill(s, a, o, px, opened if at_open else closed - timedelta(minutes=1))
+                o.reason = (o.reason + " " if o.reason else "") + f"בוצעה בהשלמה לפי נר יומי {d:%d/%m}"
+                s.flush()
+                if o.status == "filled":
+                    filled += 1
+                    progressed = True
+        spy = s.get(PriceBar, (MARKET_ETF, d))
+        nav = a.cash
+        for p in s.scalars(select(PaperPosition).where(PaperPosition.account_id == a.id)):
+            pb = s.get(PriceBar, (p.ticker, d))
+            nav += p.quantity * (pb.c if pb else (mark(s, p.ticker) or p.avg_cost))
+        row = s.get(PaperDaily, (a.id, d))
+        if row is None:
+            s.add(PaperDaily(account_id=a.id, day=d, nav=round(nav, 2), cash=a.cash, spy=spy.c if spy else None))
+        days += 1
+        kv_set(s, mark_key, d.isoformat())
+        d = clock.next_trading_day(d)
+    return {"days": days, "filled": filled}
+
+
 def snapshot_day(s: Session, now: Optional[datetime] = None) -> Optional[PaperDaily]:
     """The value at the close, one row a day: the equity curve against the S&P 500."""
     now = now or clock.now_ny()

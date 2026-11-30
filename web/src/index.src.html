@@ -144,6 +144,13 @@ button{cursor:pointer; background:none; border:0; padding:0}
 .badge{position:absolute; top:4px; left:4px; min-width:17px; height:17px; padding:0 4px; border-radius:99px; background:var(--down); color:#fff; font-family:var(--font-data); font-size:11px; font-weight:700; display:grid; place-items:center}
 .modechip{display:inline-flex; align-items:center; gap:6px; height:30px; padding:0 11px; border-radius:99px; font-size:12px; font-weight:600; white-space:nowrap}
 .modechip.demo{color:var(--warn); background:var(--warn-soft); border:1px solid color-mix(in srgb, var(--warn) 30%, transparent)}
+.modechip.sync{position:relative; overflow:hidden; color:var(--accent); background:var(--accent-soft); border:1px solid color-mix(in srgb, var(--accent) 30%, transparent); max-width:min(46vw, 330px)}
+.modechip.sync span{overflow:hidden; text-overflow:ellipsis}
+.modechip.sync .spin{width:11px; height:11px; flex:none; border-radius:50%; border:2px solid currentColor; border-inline-end-color:transparent; animation:spin .8s linear infinite}
+.modechip.sync.done .spin{animation:none; border-color:currentColor}
+.modechip.sync .bar{position:absolute; inset:auto 0 0 0; height:2px; background:transparent} .modechip.sync .bar b{display:block; height:100%; background:currentColor; transition:width .4s}
+@keyframes spin{to{transform:rotate(360deg)}}
+@media (prefers-reduced-motion: reduce){.modechip.sync .spin{animation:none}}
 .modechip.live{color:var(--up); background:var(--up-soft); border:1px solid color-mix(in srgb, var(--up) 30%, transparent)}
 
 .rail{grid-area:rail; align-self:start; border-radius:20px; display:flex; flex-direction:column; max-height:100%; min-height:0; overflow:hidden}
@@ -569,6 +576,7 @@ ul.clean li{margin:2px 0}
       <div class="spacer"></div>
       <div class="actions">
         <button class="modechip" type="button" id="modeChip"></button>
+        <button class="modechip sync" type="button" id="syncChip" hidden aria-live="polite"><i class="spin" aria-hidden="true"></i><span></span><b class="bar" aria-hidden="true"><b></b></b></button>
         <button class="btn glass only-phone" type="button" id="railBtn" aria-label="איים" aria-expanded="false"><svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true"><path d="M2 2h6v6H2zM10 2h6v4h-6zM10 8h6v8h-6zM2 10h6v6H2z" fill="none" stroke="currentColor" stroke-width="1.5"/></svg></button>
         <button class="btn glass" type="button" id="projBtn" aria-label="תחזית בקצב הנוכחי" aria-pressed="false" aria-expanded="false"><svg width="17" height="17" viewBox="0 0 18 18" aria-hidden="true"><path d="M4 16V9h4v7z" fill="currentColor"/><path d="M10 16V3.5h4V16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-dasharray="2 1.6"/><path d="M10 16V10h4v6z" fill="currentColor"/></svg><span class="lbl">תחזית</span></button>
         <button class="btn glass" type="button" id="macroBtn" aria-label="תמונת השוק"><svg width="17" height="17" viewBox="0 0 18 18" aria-hidden="true"><path d="M2 14.5l4-4.5 3 2.5 6.5-7.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/><path d="M12 5h3.5v3.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg><span class="lbl">מאקרו</span></button>
@@ -3030,8 +3038,28 @@ $('#bellBtn').onclick = () => { const d = $('#drawer'); d.hidden = !d.hidden; $(
 /* status */
 const SRC_HE = { sec: ['דוחות SEC', 'SEC_USER_AGENT'], prices: ['מחירים (Alpaca)', 'ALPACA_KEY_ID'], ibkr_live: ['מחירים חיים (IBKR)', 'IBKR_LIVE'], ibkr_portfolio: ['תיק חי (IB Gateway)', 'IBKR_LIVE'], ibkr_flex: ['תיק יומי (IBKR Flex)', 'IBKR_FLEX_TOKEN'], earnings: ['יומן דוחות (Finnhub)', 'FINNHUB_API_KEY'], scores: ['ציונים', ''], ai: ['כרטיסיות (Claude)', 'ANTHROPIC_API_KEY'], telegram: ['התראות לטלגרם', 'TELEGRAM_BOT_TOKEN'], backup: ['גיבוי לילי', 'BACKUP_GITHUB_REPO'], bootstrap: ['משיכה ראשונית', ''] };
 let STATUS = null;
+let SYNC_WAS = null, SYNC_TIMER = 0;
+function renderSync(){
+  const c = STATUS?.catchup, el = $('#syncChip');
+  const running = c?.state === 'running' && Date.now() - Date.parse(c.started + (c.started.endsWith('Z') ? '' : 'Z')) < 3 * 3600e3;
+  if (running) {
+    el.hidden = false; el.classList.remove('done');
+    el.querySelector('span').textContent = `מעדכן מה שהתפספס · ${c.step}/${c.steps} · ${c.label}`;
+    el.querySelector('.bar b').style.width = Math.round((c.step - 1) / Math.max(1, c.steps) * 100) + '%';
+    el.title = (c.done || []).join('\n');
+    clearTimeout(SYNC_TIMER); SYNC_TIMER = setTimeout(() => loadStatus(), 3000);
+  } else if (SYNC_WAS === 'running' && c?.state === 'done') {
+    el.hidden = false; el.classList.add('done');
+    el.querySelector('span').textContent = 'הנתונים עודכנו'; el.querySelector('.bar b').style.width = '100%';
+    el.title = (c.done || []).join('\n');
+    refreshCity(); setTimeout(() => { el.hidden = true; }, 6000);
+  } else if (!running) el.hidden = el.classList.contains('done') ? el.hidden : true;
+  SYNC_WAS = c?.state || null;
+}
+$('#syncChip').onclick = () => $('#statusBtn').onclick();
 async function loadStatus(){
   try { STATUS = await api('/api/status'); } catch { STATUS = null; }
+  if (!DEMO) renderSync();
   const states = STATUS ? Object.values(STATUS.sources).filter(s => s.configured).map(s => s.state) : [];
   $('#statusDot').className = 'dot ' + (!STATUS || STATUS.mode === 'demo' ? 'never' : states.includes('stale') || states.includes('never') ? 'stale' : 'ok');
 }
@@ -3039,7 +3067,7 @@ function renderStatus(){
   const el = $('#statusPop'); if (!STATUS) { el.innerHTML = '<h2>מצב החיבורים</h2><p class="note">לא ניתן לקרוא את מצב השרת.</p>'; return; }
   el.innerHTML = `<h2>מצב החיבורים</h2>${STATUS.mode === 'demo' ? '<p class="note" style="margin:0 0 6px">מצב הדגמה: הנתונים מומצאים. כדי לעבור לנתונים חיים: metro init ואז metro backfill.</p>' : ''}
     ${Object.entries(STATUS.sources).filter(([k, s]) => k !== 'bootstrap' || s.configured).map(([k, s]) => { const [he, env] = SRC_HE[k] || [k, '']; const st = k === 'bootstrap' ? 'רצה עכשיו' + (s.info?.of ? ` · ${s.info.done}/${s.info.of}` : s.info?.step === 'prices' ? ' · מחירים' : '') : !s.configured ? 'לא מוגדר' : s.state === 'ok' ? (s.age_s != null ? 'עודכן ' + Math.round(s.age_s / 60) + ' דק׳' : 'פעיל') : s.state === 'never' ? 'ממתין להרצה ראשונה' : s.state === 'stale' ? 'לא עודכן זמן רב' : s.state;
-      return `<div class="srow"><i class="dot ${!s.configured ? '' : s.state}"></i><span>${he}${s.bad_value ? `<br><small class="bad">${esc(s.bad_value)}</small>` : !s.configured && env ? `<br><small>הגדר ${env} ${STATUS.cloud ? 'במשתני השירות' : 'בקובץ ‎.env'}</small>` : ''}${k === 'ai' && s.configured ? `<br><small>${s.queued} בתור · ${N('$' + s.spend_month_usd)} החודש מתוך ${N('$' + s.budget_usd)}</small>` : ''}</span><small>${st}</small></div>`; }).join('')}`;
+      return `<div class="srow"><i class="dot ${!s.configured ? '' : s.state}"></i><span>${he}${s.bad_value ? `<br><small class="bad">${esc(s.bad_value)}</small>` : !s.configured && env ? `<br><small>הגדר ${env} ${STATUS.cloud ? 'במשתני השירות' : 'בקובץ ‎.env'}</small>` : ''}${k === 'ai' && s.configured ? `<br><small>${s.queued} בתור · ${N('$' + s.spend_month_usd)} החודש מתוך ${N('$' + s.budget_usd)}</small>` : ''}</span><small>${st}</small></div>`; }).join('')}${STATUS.catchup && STATUS.mode !== 'demo' ? `<p class="note" style="margin:8px 0 0">${STATUS.catchup.state === 'running' ? `משלים מה שהתפספס כשהמחשב היה כבוי: שלב ${STATUS.catchup.step}/${STATUS.catchup.steps} · ${esc(STATUS.catchup.label)}` : `השלמה אחרונה אחרי הפעלה: ${new Date(STATUS.catchup.finished + (String(STATUS.catchup.finished).endsWith('Z') ? '' : 'Z')).toLocaleString('he-IL', {dateStyle: 'short', timeStyle: 'short'})}`}${(STATUS.catchup.done || []).length ? `<br><small>${STATUS.catchup.done.map(esc).join(' · ')}</small>` : ''}</p>` : ''}`;
 }
 $('#modeChip').onclick = () => $('#statusBtn').onclick();
 $('#projBtn').onclick = () => { const d = $('#projPop'); d.hidden = !d.hidden; $('#projBtn').setAttribute('aria-expanded', !d.hidden); $('#statusPop').hidden = true; $('#drawer').hidden = true; if (!d.hidden) renderProj(); };

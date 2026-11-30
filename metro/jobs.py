@@ -200,6 +200,7 @@ class Runner:
         with session() as s:
             paper.process(s)
             row = paper.snapshot_day(s)
+            kv_set(s, f"paper.checked.{paper.account(s).id}", clock.last_session().isoformat())  # watched live today
             return f"nav={row.nav:,.0f}"
 
     def backup_tick(self) -> str:
@@ -207,6 +208,104 @@ class Runner:
         cloud.prune_disk()
         files = backup.backup()
         return " ".join(f.name for f in files[:1]) + (f" (+{len(files) - 1} copy)" if len(files) > 1 else "")
+
+    # --- catch-up: on a home computer the app is not always on ---
+    @staticmethod
+    def _overdue(name: str, hours: float) -> bool:
+        """True when the job never ran, last failed, or last ran more than `hours` ago."""
+        with session() as s:
+            rec = kv_get(s, f"job.{name}")
+        if not rec or not rec.get("ok"):
+            return True
+        try:
+            at = datetime.fromisoformat(rec["at"])
+        except (KeyError, ValueError):
+            return True
+        return (utcnow() - at).total_seconds() > hours * 3600
+
+    @staticmethod
+    def _gap_days(name: str, default: int) -> int:
+        with session() as s:
+            rec = kv_get(s, f"job.{name}") or {}
+        try:
+            return max(2, int((utcnow() - datetime.fromisoformat(rec["at"])).total_seconds() // 86400) + 2)
+        except (KeyError, ValueError):
+            return default
+
+    def catch_up_steps(self, quiet: bool = False) -> list[tuple[str, str, Callable[[], object]]]:
+        """What the app missed while it was closed, each step only when it is due. (name, Hebrew label, body)."""
+        from .db import PriceBar
+        st, steps = get_settings(), []
+        if self.alpaca:
+            steps.append(("prices_now", "מחירים עדכניים", lambda: f"quotes={pipeline.refresh_snapshots(self.alpaca)}"))
+            with session() as s:
+                last_bar = s.scalars(select(PriceBar.day).order_by(PriceBar.day.desc()).limit(1)).first()
+            finished = clock.last_session()
+            if finished == clock.now_ny().date() and clock.session_state() == "open":
+                finished = clock.prev_trading_day(finished)
+            # the full catch-up always re-reads the last days: a bar taken mid-session is replaced by the final one
+            if not quiet or last_bar is None or last_bar < finished:
+                days = max(10, (date.today() - last_bar).days + 5) if last_bar else 10
+                steps.append(("after_close", "נרות יומיים לימים שפוספסו",
+                              lambda: f"bars={pipeline.update_bars(self.alpaca, days=min(days, 400))}"))
+        if self.sec and self._overdue("sec", 0.5):
+            gap = min(400, self._gap_days("sec", 30))
+            steps.append(("sec_nightly", f"דיווחים ל-SEC מ-{gap} הימים האחרונים",
+                          lambda: f"new={pipeline.sync_filings(self.sec, days=gap)} processed={pipeline.process_new(self.sec, limit=400)}"))
+        if st.flex_ready and self._overdue("flex", 20):
+            steps.append(("flex", "התיק שלך מ-IBKR", self.flex_tick))
+        if self.finnhub:
+            if self._overdue("earnings", 20):
+                steps.append(("earnings", "לוח דוחות רבעוניים", self.earnings_tick))
+            if self._overdue("news", 3):
+                steps.append(("news", "חדשות", lambda: f"added={pipeline.update_news(self.finnhub)}"))
+        if self._overdue("universe", 24 * 3):
+            steps.append(("universe", "רשימת חברות המדד", self.universe_tick))
+        if self._overdue("macro", 20):
+            steps.append(("macro", "נתוני מאקרו", self.macro_tick))
+        steps.append(("paper_catchup", "הוראות בתיק הדמו", self.paper_catch_up))
+        steps.append(("scores_catchup", "ציונים, הערכות שווי והתראות",
+                      lambda: f"scores={len(pipeline.compute_scores())} alerts={alerts.evaluate_rules()} sent={alerts.dispatch()}"))
+        if self._overdue("backup", 24):
+            steps.append(("backup", "גיבוי", self.backup_tick))
+        if self.sec and self._overdue("ownership", 24 * 3):
+            steps.append(("ownership", "בעלי מניות (חלק, השאר בפעם הבאה)", lambda: self.ownership_tick(budget_s=240)))
+        return steps
+
+    def paper_catch_up(self) -> str:
+        from . import paper
+        with session() as s:
+            r = paper.catch_up(s)
+            n = paper.process(s)
+        return f"days={r['days']} filled={r['filled']} live={n}"
+
+    def catch_up(self, quiet: bool = False) -> str:
+        """Bring everything up to date after the computer was off. The map works meanwhile with the last data;
+        the page shows the progress from kv 'catchup'. `quiet` (the hourly check) only records the result."""
+        with session() as s:
+            if kv_get(s, "mode", "live") == "demo" or (kv_get(s, "bootstrap") or {}).get("state") == "running":
+                return "skip"
+        if self.needs_first_fill():
+            return "skip (first fill runs)"
+        steps = self.catch_up_steps(quiet)
+        started = utcnow().isoformat()
+
+        def note(i: int, label: str, state: str = "running", done: list | None = None) -> None:
+            if quiet and state == "running":
+                return
+            with session() as s:
+                kv_set(s, "catchup", {"state": state, "step": i, "steps": len(steps), "label": label, "started": started,
+                                      "finished": utcnow().isoformat() if state != "running" else None, "done": done or []})
+
+        done: list[str] = []
+        for i, (name, label, body) in enumerate(steps, 1):
+            note(i, label, done=done)
+            safe(name, body)()
+            with session() as s:
+                rec = kv_get(s, f"job.{name}") or {}
+            done.append(f"{label}: {'✓' if rec.get('ok') else '✗'}")
+        note(len(steps), "", "done", done)
+        return f"steps={len(steps)}"
 
     # --- wiring ---
     def start(self) -> list[str]:
@@ -270,6 +369,12 @@ class Runner:
         if self.needs_first_fill():
             # a fresh installation (in the cloud nobody is there to type `metro backfill`): fill it now, in the background
             add(safe("bootstrap", self.bootstrap_tick), "date", run_date=datetime.now(clock.NY) + timedelta(seconds=20))
+        elif st.catch_up:
+            # a home computer: whatever was missed while it was off, right away and then every hour (sleep, wake)
+            add(safe("catchup", self.catch_up), "date", run_date=datetime.now(clock.NY) + timedelta(seconds=3))
+        if st.catch_up:
+            add(safe("catchup_hourly", lambda: self.catch_up(quiet=True)), "interval", hours=1,
+                next_run_time=datetime.now(clock.NY) + timedelta(hours=1))
         self.sched.start()
         return on
 

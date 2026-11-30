@@ -742,12 +742,13 @@ def status() -> dict:
         return {"configured": bs.get("state") == "running", "state": "never", "info": pr}
     with session() as s:
         mode = kv_get(s, "mode", "live")
+        catchup = kv_get(s, "catchup")
         queued = len(list(s.scalars(select(AiJob.id).where(AiJob.status.in_(("queued", "batched"))))))
         from .ai.runner import month_spend
         spend = month_spend(s)
     open_ = clock.session_state() in ("open", "pre", "post")
     from .cloud import on_cloud
-    return {"mode": mode, "cloud": on_cloud(), "session": session_info(), "sources": {
+    return {"mode": mode, "cloud": on_cloud(), "session": session_info(), "catchup": catchup, "sources": {
         "sec": {**src("sec.feed", st.sec_ready, 600 if open_ else 86400),
                 **({"bad_value": "SEC_USER_AGENT צריך שם, רווח וכתובת מייל, למשל: Metropolin you@example.com"} if st.sec_user_agent and not st.sec_ready else {})},
         "prices": src("quotes.alpaca", st.alpaca_ready, 300 if open_ else 86400 * 3),

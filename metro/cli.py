@@ -79,6 +79,54 @@ def run(host: Optional[str] = None, port: Optional[int] = None, jobs: bool = typ
             runner.stop()
 
 
+@app.command("app")
+def local_app(port: Optional[int] = None, browser: bool = typer.Option(True, help="פתח את הדפדפן כשהשרת מוכן")) -> None:
+    """הפעלה במחשב הביתי בלחיצה אחת: הכנה, שרת, ודפדפן. אם כבר פתוח: רק פותח את הדפדפן."""
+    import threading
+    import time
+    import webbrowser
+
+    import httpx
+    st = get_settings()
+    port = port or st.port
+    url = f"http://127.0.0.1:{port}/"
+
+    def up() -> bool:
+        try:
+            return httpx.get(url + "healthz", timeout=1.5).status_code == 200
+        except httpx.HTTPError:
+            return False
+
+    from logging.handlers import RotatingFileHandler
+    (st.data_dir / "logs").mkdir(parents=True, exist_ok=True)
+    fh = RotatingFileHandler(st.data_dir / "logs" / "metropolin.log", maxBytes=2_000_000, backupCount=3, encoding="utf-8")
+    fh.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
+    logging.getLogger().addHandler(fh)
+    if up():  # a second double-click: the app is already running
+        typer.echo(f"מטרופולין כבר פתוחה: {url}")
+        if browser:
+            webbrowser.open(url)
+        return
+    boot()
+    import atexit
+    import os
+    pid = st.data_dir / "metropolin.pid"  # for windows/stop.bat
+    pid.write_text(str(os.getpid()))
+    atexit.register(lambda: pid.unlink(missing_ok=True))
+
+    def opener() -> None:
+        for _ in range(240):
+            if up():
+                if browser:
+                    webbrowser.open(url)
+                return
+            time.sleep(0.5)
+
+    threading.Thread(target=opener, daemon=True).start()
+    typer.echo("מטרופולין עולה. סגירת החלון הזה מכבה אותה; הנתונים נשמרים ומשלימים את עצמם בפתיחה הבאה.")
+    run(host="127.0.0.1", port=port, jobs=True, verbose=False)
+
+
 @app.command()
 def web(demo: bool = typer.Option(False, "--demo", help="בנה גם קובץ הדגמה עצמאי ל-dist/ (צריך metro demo קודם)")) -> None:
     """בנה את ממשק הדפדפן מ-web/src."""

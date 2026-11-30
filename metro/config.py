@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from functools import lru_cache
+import os
 from pathlib import Path
 from typing import Optional
 
@@ -9,10 +10,12 @@ from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 ROOT = Path(__file__).resolve().parent.parent
+# the Windows install keeps the keys outside the program folder (an update replaces the program, never the keys)
+ENV_FILES = tuple(p for p in (str(ROOT / ".env"), os.environ.get("METRO_ENV_FILE")) if p)
 
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_file=str(ROOT / ".env"), extra="ignore")
+    model_config = SettingsConfigDict(env_file=ENV_FILES, extra="ignore")
 
     # storage: the database sits in the data folder unless DATABASE_URL says otherwise (in the cloud, the folder is the mounted disk)
     database_url: str = ""
@@ -71,6 +74,8 @@ class Settings(BaseSettings):
     host: str = "127.0.0.1"
     port: int = 8000
     access_token: str = ""  # set when the server is reachable from other machines
+    # on start and every hour: fetch whatever was missed while the computer was off (prices, bars, filings, orders)
+    catch_up: bool = True
 
     # trading defaults (used by the trade calculator)
     portfolio_size_usd: float = 100_000
