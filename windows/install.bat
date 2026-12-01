@@ -34,6 +34,7 @@ if not defined PY (
   echo  Python 3.11+ was not found. Installing Python 3.12 for this user with winget...
   winget install -e --id Python.Python.3.12 --scope user --silent --accept-package-agreements --accept-source-agreements
   call :trypy "%LOCALAPPDATA%\Programs\Python\Python312\python.exe"
+  if not defined PY call :trypy py -3.12
 )
 if not defined PY (
   echo.
@@ -60,22 +61,13 @@ if /i "%SRC%"=="%APP%" (
 )
 
 rem --- 3. packages ------------------------------------------------------------
-if not exist "%VENV%\Scripts\python.exe" (
-  %PY% -m venv "%VENV%"
-  if errorlevel 1 (
-    echo  Creating the Python environment failed.
-    pause
-    exit /b 1
-  )
-)
+rem an environment left from a Python that was removed since does not start: build it again
+if exist "%VENV%" "%VENV%\Scripts\python.exe" -c "import sys" >nul 2>&1 || rmdir /s /q "%VENV%"
+if not exist "%VENV%\Scripts\python.exe" %PY% -m venv "%VENV%"
+"%VENV%\Scripts\python.exe" -c "import sys" >nul 2>&1 || goto venvfail
 echo  [3/5] Installing packages (the first time takes a few minutes)...
 "%VENV%\Scripts\python.exe" -m pip install --upgrade pip --quiet --disable-pip-version-check
-"%VENV%\Scripts\python.exe" -m pip install -e "%APP%" --quiet --disable-pip-version-check
-if errorlevel 1 (
-  echo  Installing packages failed. Check the internet connection and run this file again.
-  pause
-  exit /b 1
-)
+"%VENV%\Scripts\python.exe" -m pip install -e "%APP%" --quiet --disable-pip-version-check || goto pipfail
 findstr /b /i "IBKR_LIVE=true" "%ROOT%\.env" >nul 2>&1 && "%VENV%\Scripts\python.exe" -m pip install -e "%APP%[ibkr]" --quiet --disable-pip-version-check
 
 rem --- 4. data folder and keys ------------------------------------------------
@@ -96,6 +88,13 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command ^
   " $s.Description='Metropolin - S&P 500 city'; $s.Save() }"
 echo  [5/5] Shortcut "Metropolin" on the desktop and in the Start menu
 
+if defined NEWENV (
+  echo.
+  echo  Notepad opens your keys file. Paste the same values you had on Railway, save, and close it.
+  echo  ^(The keys stay on this computer only.^)
+  start /wait notepad "%ROOT%\.env"
+)
+
 if /i "%MODE%"=="/update" goto done
 
 echo.
@@ -109,13 +108,6 @@ if errorlevel 2 (
     "$s.Arguments='--no-browser'; $s.WorkingDirectory='%ROOT%'; $s.WindowStyle=7; $s.IconLocation='%APP%\windows\metropolin.ico,0'; $s.Save()"
 )
 
-if defined NEWENV (
-  echo.
-  echo  Notepad opens your keys file. Paste the same values you had on Railway, save, and close it.
-  echo  ^(The keys stay on this computer only.^)
-  start /wait notepad "%ROOT%\.env"
-)
-
 :done
 echo.
 echo  Done. Double-click "Metropolin" on the desktop to open it.
@@ -123,7 +115,23 @@ echo.
 if /i not "%MODE%"=="/update" pause
 exit /b 0
 
+:venvfail
+echo.
+echo  Creating the Python environment failed with %PY%.
+echo  Install Python 3.12 from https://www.python.org/downloads/  (tick "Add python.exe to PATH")
+echo  and run this file again.
+pause
+exit /b 1
+
+:pipfail
+echo.
+echo  Installing packages failed. Check the internet connection and run this file again.
+pause
+exit /b 1
+
 :trypy
-%* -c "import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)" >nul 2>&1
-if not errorlevel 1 set "PY=%*"
+rem a Python counts only if it really starts and is 3.11+. A removed Python can still be listed by the py launcher,
+rem which then fails with a negative code, so the exit code must be exactly 0 (not "below 1").
+%* -c "import sys, venv; sys.exit(0 if sys.version_info >= (3, 11) else 1)" >nul 2>&1
+if "%errorlevel%"=="0" set "PY=%*"
 exit /b 0

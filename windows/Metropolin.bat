@@ -16,7 +16,7 @@ if not exist "%ROOT%\venv\Scripts\python.exe" (
 )
 if exist "%DATA_DIR%\stopped.flag" del "%DATA_DIR%\stopped.flag" >nul 2>&1
 "%ROOT%\venv\Scripts\python.exe" -m metro.cli app %*
-if errorlevel 1 if not exist "%DATA_DIR%\stopped.flag" (
+if not "%errorlevel%"=="0" if not exist "%DATA_DIR%\stopped.flag" (
   echo.
   echo Metropolin stopped with an error. The log is in %DATA_DIR%\logs\metropolin.log
   pause
