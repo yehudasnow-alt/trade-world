@@ -69,3 +69,33 @@ def test_banks_use_profit_and_a_misfit_is_flagged():
     assert o["ok"] and o["fin"] and abs(o["oe"] - ys[-1]["net_income"]) < 1e-9 and o["roic5"] == 14.0
     far = BF.analyze(_m(ys, price=50.0), ys)  # value a fortieth of the price: the method does not fit
     assert not far["fits"] and far["conf"] == "low" and far["path"]["5.0"] / 50.0 > 0.55
+
+
+def test_reverse_dcf_finds_the_growth_the_price_assumes():
+    v = BF.value_per_share(2.0, 12.0, 10, 3.0, 9.0)
+    assert abs(BF.implied_growth(2.0, v, 3.0, 9.0) - 12.0) < 1e-4
+    assert BF.implied_growth(2.0, 1.0, 3.0, 9.0) == -20.0  # cheaper than even a shrinking business
+    assert BF.implied_growth(2.0, 1e7, 3.0, 9.0) is None   # needs more than 80% a year
+    ys = _years()
+    o = BF.analyze(_m(ys), ys)
+    im = o["implied"]
+    assert im["years"] == 10 and abs(BF.value_per_share(o["oe_ps"], im["g"], 10, o["t"], o["r"]) - 1.2) < 1e-4
+    assert im["read"] in ("less", "same", "more")
+
+
+def test_accounts_that_do_not_turn_into_cash_are_flagged():
+    clean = [{"revenue": 100 + i * 10, "net_income": 20 + i, "cfo": 25 + i, "total_assets": 300, "receivables": 15 + i * 1.5,
+              "inventory": 10 + i, "sbc": 2, "goodwill": 30} for i in range(3)]
+    a = BF.accounts_check(clean, fin=False)
+    assert a["level"] == "green" and a["checked"] == 6 and not a["flags"]
+    bad = [dict(r) for r in clean]
+    bad[-1].update(cfo=8.0, receivables=40.0, goodwill=200.0)  # profit on paper, customers not paying, acquisitions
+    bad[-2].update(cfo=10.0)
+    a = BF.accounts_check(bad, fin=False)
+    assert a["level"] == "red" and {f["k"] for f in a["flags"]} >= {"cash", "receivables", "goodwill"}
+    assert BF.accounts_check(bad, fin=True)["level"] is None  # banks: cash flow mixes in customers' money
+    ys = _years()
+    for i, y in enumerate(ys):
+        y.update(net_income=y["revenue"] * 0.3, cfo=y["revenue"] * 0.05, total_assets=400.0)
+    o = BF.analyze(_m(ys), ys)
+    assert o["acct"]["level"] == "red" and o["conf"] == "low"

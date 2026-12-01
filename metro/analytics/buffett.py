@@ -60,6 +60,87 @@ def _cagr(a, b, n):
     return ((b / a) ** (1 / n) - 1) * 100 if a and b and a > 0 and b > 0 and n > 0 else None
 
 
+def implied_growth(oe_ps: float, price: float, t: float, r: float, years: int = 10) -> Optional[float]:
+    """Reverse DCF: the yearly growth of owner earnings that today's price already assumes (over `years`, then t).
+
+    Instead of "what is it worth", "what must happen to be worth the price". Compare it with what the business did."""
+    if not oe_ps or oe_ps <= 0 or not price or r <= t:
+        return None
+    lo, hi = -20.0, 80.0
+    f = lambda g: (value_per_share(oe_ps, g, years, t, r) or 0) - price  # noqa: E731
+    if f(lo) > 0:
+        return lo  # even shrinking 20% a year is worth more than the price
+    if f(hi) < 0:
+        return None  # the price needs more than 80% a year: no sensible reading
+    for _ in range(60):
+        mid = (lo + hi) / 2
+        lo, hi = (mid, hi) if f(mid) < 0 else (lo, mid)
+    return (lo + hi) / 2
+
+
+def accounts_check(ys: list[dict], fin: bool) -> dict:
+    """Can the reported numbers bear weight? Simple forensic signs, each from the 10-K figures:
+    profit that does not turn into cash, accruals large against assets (Sloan), money owed by customers or stock
+    on the shelves growing much faster than sales, much of the cash paid in shares, and a balance sheet of goodwill.
+    Banks and insurers are skipped: their cash flow mixes in customers' money."""
+    out: list[dict] = []
+    if fin or len(ys) < 2:
+        return {"level": None, "flags": out, "checked": 0, "passed": []}
+    last, prev = ys[-1], ys[-2]
+    checked, seen = 0, []
+    w = ys[-3:]
+    ni3 = sum(r.get("net_income") or 0 for r in w)
+    cfo3 = [r.get("cfo") for r in w]
+    if ni3 > 0 and all(x is not None for x in cfo3):
+        checked += 1
+        seen.append("cash")
+        conv = sum(cfo3) / ni3
+        if conv < 0.8:
+            out.append({"k": "cash", "sev": 2 if conv < 0.5 else 1, "val": round(conv * 100),
+                        "he": f"הרווח לא הופך למזומן: בשלוש השנים האחרונות נכנס תזרים של {conv * 100:.0f}% בלבד מהרווח המדווח"})
+    ta = [x for x in (last.get("total_assets"), prev.get("total_assets")) if x]
+    if ta and last.get("net_income") is not None and last.get("cfo") is not None:
+        checked += 1
+        seen.append("accruals")
+        acc = (last["net_income"] - last["cfo"]) / (sum(ta) / len(ta)) * 100
+        if acc > 10:
+            out.append({"k": "accruals", "sev": 1, "val": round(acc, 1),
+                        "he": f"רווח 'על הנייר' גבוה: הרווח עלה על התזרים ב-{acc:.0f}% מהנכסים (מעל 10% זה סימן אזהרה)"})
+
+    def grew(r1, r0, k):
+        a, b = r0.get(k), r1.get(k)
+        return (b / a - 1) * 100 if a and b and a > 0 else None
+    rev_g = grew(last, prev, "revenue")
+    for k, gap, he in (("receivables", 15, "חובות הלקוחות"), ("inventory", 20, "המלאי")):
+        g = grew(last, prev, k)
+        if g is None or rev_g is None:
+            continue
+        checked += 1
+        seen.append(k)
+        if g - rev_g > gap and (last.get(k) or 0) > 0.05 * (last.get("revenue") or 0):
+            out.append({"k": k, "sev": 1, "val": round(g - rev_g),
+                        "he": f"{he} גדלו ב-{g:.0f}% בשנה, כשהמכירות גדלו ב-{rev_g:.0f}%: מכירות באשראי נדיב או סחורה שלא נמכרת"})
+    if last.get("sbc") and last.get("cfo") and last["cfo"] > 0:
+        checked += 1
+        seen.append("sbc")
+        sh = last["sbc"] / last["cfo"] * 100
+        if sh > 25:
+            out.append({"k": "sbc", "sev": 1, "val": round(sh),
+                        "he": f"{sh:.0f}% מהתזרים התפעולי הוא בעצם מניות שחולקו לעובדים: התזרים נראה גדול ממה שנשאר לבעלים"})
+    if last.get("goodwill") and last.get("total_assets"):
+        checked += 1
+        seen.append("goodwill")
+        gw = last["goodwill"] / last["total_assets"] * 100
+        if gw > 40:
+            out.append({"k": "goodwill", "sev": 1, "val": round(gw),
+                        "he": f"{gw:.0f}% מהנכסים הם מוניטין מרכישות: אם רכישה לא תצליח, תבוא מחיקה"})
+    sev = sum(f["sev"] for f in out)
+    bad = {f["k"] for f in out}
+    level = None if checked < 2 and not out else "green" if sev == 0 else "yellow" if sev == 1 else "red"  # too little to say
+    return {"level": level, "flags": out, "checked": checked,
+            "passed": [k for k in seen if k not in bad]}
+
+
 def analyze(m: dict, annual: list[dict], guidance: Optional[str] = None, moat_ai: Optional[str] = None,
             assume: Optional[dict] = None) -> Optional[dict]:
     a = assume or {}
@@ -163,7 +244,17 @@ def analyze(m: dict, annual: list[dict], guidance: Optional[str] = None, moat_ai
     cap_path = {str(h): price_at(h) * shares * (1 - shrink / 100) ** h for h in HORIZONS}
     exp5 = ((path["5.0"] / price) ** (1 / 5) - 1) * 100 + div_y
 
-    # 6. confidence
+    # 6. can the numbers be trusted, and what does the price already assume
+    acct = accounts_check(ys, fin)
+    if acct["level"] == "red":
+        why.append("הדוחות מראים כמה סימני אזהרה (ראו 'אמינות הדוחות'): מספרים שצריך לבדוק לפני שסומכים עליהם")
+    elif acct["level"] == "yellow":
+        why.append("סימן אזהרה אחד בדוחות (ראו 'אמינות הדוחות')")
+    ig = implied_growth(oe_ps, price, t, r)
+    implied = {"g": ig, "years": 10, "r": r, "vs": g_auto, "rev5": rev5, "oe5": oe5,
+               "read": None if ig is None else ("less" if ig < g_auto - 3 else "more" if ig > g_auto + 5 else "same")}
+
+    # 7. confidence
     if len(ys) < 5:
         why.append("פחות מחמש שנים של דוחות שנתיים")
     if margins and oe_pos_years < len(margins):
@@ -175,6 +266,8 @@ def analyze(m: dict, annual: list[dict], guidance: Optional[str] = None, moat_ai
         why.append("מקורות הצמיחה (היסטוריה, השנה האחרונה, יכולת השקעה מחדש) רחוקים זה מזה")
     conf = ("low" if not fits else "high" if not why or (len(why) == 1 and why[0].startswith("צמיחה של"))
             else "medium" if len(why) <= 2 else "low")
+    if acct["level"] == "red":
+        conf = "low"
 
     checks = [
         ("רווח לבעלים חיובי בכל השנים האחרונות", bool(margins) and oe_pos_years == len(margins)),
@@ -189,4 +282,5 @@ def analyze(m: dict, annual: list[dict], guidance: Optional[str] = None, moat_ai
             "g_src": srcs, "g_auto": g_auto, "g_biz": g_biz, "shrink": shrink, "g": g, "r": r, "t": t, "mos": mos,
             "now": value, "bear": min(bear or value, value), "bull": max(bull or value, value), "buy": buy, "gap_pct": (value / price - 1) * 100,
             "div_yield": div_y, "exp5": exp5, "path": path, "cap_path": cap_path, "checks": checks, "conf": conf, "why": why,
-            "mine": bool(a), "assume": a, "guidance": guidance, "fits": fits, "fin": fin}
+            "mine": bool(a), "assume": a, "guidance": guidance, "fits": fits, "fin": fin,
+            "implied": implied, "acct": acct}

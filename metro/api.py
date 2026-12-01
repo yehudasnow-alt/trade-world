@@ -414,7 +414,7 @@ def _revalue(s, t: str, assume: Optional[dict]) -> dict:
     return {"outlook": _outlook_out(o), "an": _an_row(o), "fv": _r(o.get("now")), "fair": m.get("fair")}
 
 
-OUTLOOK_KEYS = ("price", "oe", "oe_ttm", "oe_typ", "oe_ps", "oe_yield", "roic5", "roic_min", "moat", "moat_src", "years", "retain", "g_src", "g_auto", "g_biz", "shrink", "g", "r", "t", "mos", "now", "bear", "bull", "buy", "gap_pct", "div_yield", "exp5", "path", "cap_path", "checks", "conf", "why", "mine")
+OUTLOOK_KEYS = ("price", "oe", "oe_ttm", "oe_typ", "oe_ps", "oe_yield", "roic5", "roic_min", "moat", "moat_src", "years", "retain", "g_src", "g_auto", "g_biz", "shrink", "g", "r", "t", "mos", "now", "bear", "bull", "buy", "gap_pct", "div_yield", "exp5", "path", "cap_path", "checks", "conf", "why", "mine", "implied", "acct")
 
 
 def _outlook_out(o: dict) -> Optional[dict]:

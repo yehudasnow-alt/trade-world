@@ -2667,6 +2667,7 @@ function worthHTML(b, c){
     </div>
     <div class="tlh" style="margin-top:12px">הרשימה של באפט</div>
     <ul class="checks2">${(o.checks || []).map(([t, ok]) => `<li><span class="${ok ? 'ok' : 'no'}">${ok ? '✓' : '✗'}</span><span>${esc(t)}</span></li>`).join('')}</ul>
+    ${impliedHTML(o, c)}${acctHTML(o)}
     <div class="tlh" style="margin-top:14px">שנה את ההנחות</div>
     <div class="calc dcfg ptk" id="dcf">
       <div class="fld"><label for="bOE">רווח לבעלים ($B)</label><input id="bOE" inputmode="decimal" value="${+(o.oe / 1e9).toFixed(3)}"></div>
@@ -2679,6 +2680,31 @@ function worthHTML(b, c){
     <div id="dcfOut"></div>
     <div class="row" style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap"><button type="button" class="btn2" id="dUse">השתמש בהנחות האלה בתחזית</button>${o.mine ? '<button type="button" class="btn2 ghost" id="dAuto">חזרה לניתוח האוטומטי</button>' : ''}</div>
     <p class="note">"השתמש בהנחות" שומר אותן לחברה הזאת, וכל המערכת עוברת אליהן: העותק הסגול במפה, הדובי/בסיס/שורי בסקירה וציד ההזדמנויות. הדוחות ממשיכים לעדכן את המספרים; רק ההנחות שלך נשמרות. זו הערכה מהמספרים המדווחים, לא הבטחה.</p></div>`;
+}
+function impliedHTML(o, c){
+  const im = o.implied; if (!im) return '';
+  const hist = [isNum(im.rev5) ? `המכירות צמחו ${fmtPct(im.rev5, 0)} בשנה ב-5 השנים האחרונות` : '', isNum(im.oe5) ? `הרווח לבעלים ${fmtPct(im.oe5, 0)}` : ''].filter(Boolean).join(', ');
+  let body, cls = '';
+  if (!isNum(im.g)) { body = `המחיר של היום דורש צמיחה של יותר מ-80% בשנה לעשר שנים. אין לזה קריאה סבירה: המחיר נשען על משהו שלא נראה עדיין בדוחות.`; cls = 'down'; }
+  else if (im.g <= -20) { body = `גם אם הרווח לבעלים יתכווץ ב-20% בשנה, המחיר עדיין נמוך מהשווי. השוק מתמחר כאן משבר, או שיש משהו שהמספרים לא מראים.`; cls = 'up'; }
+  else {
+    const verdict = im.read === 'less' ? 'פחות ממה שהעסק עשה ומהצמיחה שהניתוח מעריך: הציפיות נמוכות, ומספיק שהעסק ימשיך כרגיל.' : im.read === 'more' ? 'יותר ממה שהעסק עשה ומהצמיחה שהניתוח מעריך: כדי שהמניה תשתלם, העסק צריך להאיץ.' : 'בערך מה שהעסק עשה ומה שהניתוח מעריך: המחיר הוגן ביחס לעבר.';
+    cls = im.read === 'less' ? 'up' : im.read === 'more' ? 'down' : '';
+    body = `כדי שהמחיר של היום (${fmtUsd(o.price || c.px)}) יהיה בדיוק השווי, הרווח לבעלים צריך לצמוח <b class="num ${cls}">${fmtPct(im.g, 1)}</b> בשנה ב-${N(im.years)} השנים הבאות (בתשואה נדרשת של ${N(im.r + '%')}). זה ${verdict}${hist ? ` <small class="muted">(${hist}; הניתוח מעריך ${fmtPct(im.vs, 1)}.)</small>` : ''}`;
+  }
+  return `<div class="tlh" style="margin-top:14px">מה המחיר כבר מניח <small class="muted">(DCF הפוך)</small></div><p class="para">${body}</p>`;
+}
+const ACCT_OK = { cash: 'הרווח הופך למזומן (בשלוש השנים האחרונות)', accruals: 'אין פער גדול בין הרווח לתזרים ביחס לנכסים', receivables: 'חובות הלקוחות גדלים בקצב של המכירות',
+  inventory: 'המלאי גדל בקצב של המכירות', sbc: 'התגמול במניות קטן ביחס לתזרים', goodwill: 'המוניטין מרכישות לא שולט במאזן' };
+const ACCT_HE = { green: ['הדוחות נראים נקיים', 'up'], yellow: ['סימן אזהרה אחד', 'wr'], red: ['כמה סימני אזהרה', 'down'] };
+function acctHTML(o){
+  const a = o.acct; if (!a || !a.level) return '';
+  const [lab, cl] = ACCT_HE[a.level];
+  return `<div class="tlh" style="margin-top:14px">אמינות הדוחות <span class="chip ${cl}" style="margin-inline-start:6px">${lab}</span></div>
+    ${a.flags.length ? `<ul class="checks2">${a.flags.map(f => `<li><span class="${f.sev > 1 ? 'no' : 'mid'}">!</span><span>${esc(f.he)}</span></li>`).join('')}</ul>` : ''}
+    ${(a.passed || []).length ? `<ul class="checks2">${a.passed.map(k => `<li><span class="ok">✓</span><span>${ACCT_OK[k] || k}</span></li>`).join('')}</ul>` : ''}
+    ${a.checked < 6 ? `<p class="note">${N(a.checked)} מתוך 6 בדיקות היו אפשריות: לחלק מהבדיקות חסרים נתונים בדוח.</p>` : ''}
+    <p class="note">בדיקות פשוטות מהדוח השנתי שמחפשות רווח שקיים בעיקר "על הנייר". סימן אזהרה הוא סיבה לקרוא את הדוח, לא הוכחה לבעיה. ${a.level === 'red' ? 'בגלל זה הביטחון בניתוח ירד ל"נמוך".' : ''}</p>`;
 }
 function bfSummary(o, c){
   const m = MOAT_YEARS_HE[o.moat], cheap = o.gap_pct >= o.mos ? 'נסחרת עם מרווח ביטחון' : o.gap_pct > 0 ? 'נסחרת מתחת לשווי, אבל בלי מרווח ביטחון מלא' : 'נסחרת מעל השווי';
