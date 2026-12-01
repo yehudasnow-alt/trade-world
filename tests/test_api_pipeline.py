@@ -64,6 +64,14 @@ def test_access_token(monkeypatch, client):
     r = client.get("/?token=s3cret", follow_redirects=False)
     assert r.status_code == 307 and "metro_token" in r.headers.get("set-cookie", "")
     assert client.get("/api/status", headers={"x-metro-token": "s3cret"}).status_code == 200
+    # on the home computer itself a code copied from the cloud settings does not lock you out; from the network it still does
+    from fastapi.testclient import TestClient
+
+    from metro.api import app
+    home = TestClient(app, base_url="http://127.0.0.1:8000", client=("127.0.0.1", 50000))
+    assert home.get("/api/status").status_code == 200
+    lan = TestClient(app, base_url="http://192.168.1.20:8000", client=("192.168.1.30", 50000))
+    assert lan.get("/api/status").status_code == 401
 
 
 def test_alerts_quiet_hours_and_telegram(monkeypatch):

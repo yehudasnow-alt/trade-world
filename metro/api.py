@@ -40,6 +40,10 @@ app = FastAPI(title="Metropolin", docs_url="/api/docs", openapi_url="/api/openap
 # ---------------- access ----------------
 def guard(request: Request) -> None:
     tok = get_settings().access_token
+    from .cloud import on_cloud
+    if tok and not on_cloud() and request.client and request.client.host in ("127.0.0.1", "::1") \
+            and request.headers.get("host", "").split(":")[0] in ("127.0.0.1", "localhost"):
+        return  # the home computer itself (a code copied over from the cloud settings is not needed here)
     if not tok:
         from .cloud import on_cloud
         if on_cloud():  # an address on the internet never serves your portfolio without a code
