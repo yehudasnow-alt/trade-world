@@ -27,7 +27,7 @@ CLOUD_MARKERS = ("RAILWAY_ENVIRONMENT", "RENDER", "FLY_APP_NAME", "K_SERVICE", "
 
 
 def on_cloud() -> bool:
-    """True on a hosting service (or PUBLIC=true): the address is on the internet, so an access code is required."""
+    """True on a hosting service (or METRO_PUBLIC=true): the address is on the internet, so an access code is required."""
     return get_settings().public or any(os.environ.get(k) for k in CLOUD_MARKERS)
 
 

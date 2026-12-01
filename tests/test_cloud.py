@@ -171,3 +171,13 @@ def test_an_old_database_gets_new_columns(isolated_env):
     assert "ext_price" not in {c["name"] for c in inspect(eng).get_columns("quotes")}
     db.init_db()
     assert "ext_price" in {c["name"] for c in inspect(db.engine()).get_columns("quotes")}
+
+
+def test_windows_own_public_variable_is_not_our_setting(isolated_env, monkeypatch):
+    """Windows sets PUBLIC=C:\\Users\\Public for every program; it must neither crash the settings nor mark the app public."""
+    monkeypatch.setenv("PUBLIC", "C:\\Users\\Public")
+    config.get_settings.cache_clear()
+    assert config.get_settings().public is False
+    monkeypatch.setenv("METRO_PUBLIC", "true")
+    config.get_settings.cache_clear()
+    assert config.get_settings().public is True

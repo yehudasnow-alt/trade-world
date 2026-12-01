@@ -6,7 +6,7 @@ import os
 from pathlib import Path
 from typing import Optional
 
-from pydantic import model_validator
+from pydantic import AliasChoices, Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -27,7 +27,8 @@ class Settings(BaseSettings):
     backup_github_repo: Optional[str] = None
     github_token: Optional[str] = None
     # the address is reachable from the internet (set automatically on Railway, Render, Fly): an access code is required
-    public: bool = False
+    # (METRO_PUBLIC, not PUBLIC: Windows itself defines PUBLIC=C:\Users\Public for every program)
+    public: bool = Field(default=False, validation_alias=AliasChoices("METRO_PUBLIC"))
 
     # SEC: required. "Your Name your@email.com" per SEC fair-access policy.
     sec_user_agent: str = ""
