@@ -520,25 +520,84 @@ def search(q: str = "") -> list[dict]:
 # ---------------- portfolio, thesis, journal, watchlist ----------------
 @app.get("/api/portfolio", dependencies=[Depends(guard)])
 def portfolio() -> dict:
+    """Every holding in full: shares, average cost, price now, value, what it cost, profit in dollars and percent,
+    today's move, weight. Holdings outside the S&P 500 (ETFs, foreign shares) are listed too, at the statement's value."""
     with session() as s:
         comps = {c.ticker: c for c in s.scalars(select(Company))}
         rows = []
         for h in s.scalars(select(Holding)):
             th, sc, q = s.get(Thesis, h.ticker), s.get(Score, h.ticker), s.get(Quote, h.ticker)
             c = comps.get(h.ticker)
+            qty = h.quantity or 0.0
+            px = q.price if q and q.price else (h.market_value / qty if h.market_value and qty else None)
+            value = qty * px if px is not None else h.market_value
+            cost_total = qty * h.avg_cost if h.avg_cost is not None else None
+            pnl_usd = value - cost_total if value is not None and cost_total is not None else None
+            chg = (q.price / q.prev_close - 1) * 100 if q and q.prev_close else None
             rows.append({"t": h.ticker, "n": c.name if c else "", "s": c.sector if c else "", "themes": c.themes if c else [],
-                         "w": h.weight_pct, "pnl": h.pnl_pct, "qty": h.quantity, "cost": h.avg_cost,
-                         "px": q.price if q else None, "chg": (q.price / q.prev_close - 1) * 100 if q and q.prev_close else None,
-                         "th": th.status if th else None, "reasons": th.reasons if th else [], "score": sc.total if sc else None})
-        by_sector: dict[str, float] = {}
-        by_theme: dict[str, float] = {}
-        for r in rows:
-            by_sector[r["s"]] = by_sector.get(r["s"], 0) + (r["w"] or 0)
-            for th in r["themes"] or []:
-                by_theme[th] = by_theme.get(th, 0) + (r["w"] or 0)
-        flex = kv_get(s, "ibkr.flex", {})
-    rows.sort(key=lambda r: -(r["w"] or 0))
-    return {"holdings": rows, "by_sector": by_sector, "by_theme": by_theme, "nav": flex.get("nav")}
+                         "in_city": bool(c and c.in_universe), "cur": h.currency,
+                         "qty": qty, "cost": h.avg_cost, "px": px, "live_px": bool(q and q.price), "value": value,
+                         "cost_total": cost_total, "pnl_usd": pnl_usd,
+                         "pnl": (px / h.avg_cost - 1) * 100 * (1 if qty >= 0 else -1) if px and h.avg_cost else h.pnl_pct,
+                         "chg": chg, "day_usd": value * chg / (100 + chg) if value is not None and chg is not None else None,
+                         "w": h.weight_pct, "th": th.status if th else None, "reasons": th.reasons if th else [],
+                         "score": sc.total if sc else None, "updated": h.updated.isoformat() if h.updated else None})
+        flex = kv_get(s, "portfolio.last", None) or kv_get(s, "ibkr.flex", {}) or {}
+        age = kv_age_seconds(s, "portfolio.last")
+        refresh = kv_get(s, "flex.refresh")
+    invested = sum(r["value"] or 0 for r in rows)
+    cash = flex.get("cash")
+    nav = invested + cash if cash is not None else flex.get("nav") or invested or None
+    for r in rows:  # weights from today's values, so they add up with the cash to 100%
+        if nav and r["value"] is not None:
+            r["w"] = r["value"] / nav * 100
+    by_sector: dict[str, float] = {}
+    by_theme: dict[str, float] = {}
+    for r in rows:
+        by_sector[r["s"] or "אחר"] = by_sector.get(r["s"] or "אחר", 0) + (r["w"] or 0)
+        for th in r["themes"] or []:
+            by_theme[th] = by_theme.get(th, 0) + (r["w"] or 0)
+    rows.sort(key=lambda r: -(r["value"] or 0))
+    cost_known = [r for r in rows if r["cost_total"] is not None and r["value"] is not None]
+    cost_sum = sum(r["cost_total"] for r in cost_known)
+    pnl_sum = sum(r["pnl_usd"] for r in cost_known)
+    day_sum = sum(r["day_usd"] or 0 for r in rows)
+    totals = {"value": invested, "cash": cash, "nav": nav, "cost": cost_sum, "pnl_usd": pnl_sum,
+              "pnl_pct": pnl_sum / cost_sum * 100 if cost_sum else None, "day_usd": day_sum,
+              "day_pct": day_sum / (invested - day_sum) * 100 if invested - day_sum else None,
+              "invested_pct": invested / nav * 100 if nav else None, "count": len(rows)}
+    return {"holdings": rows, "totals": totals, "by_sector": by_sector, "by_theme": by_theme, "nav": nav,
+            "source": flex.get("source", "flex"), "age_s": age, "statement_nav": flex.get("nav"),
+            "flex_ready": get_settings().flex_ready, "refresh": refresh}
+
+
+def _flex_refresh() -> None:
+    from .sources import ibkr
+    from .pipeline import apply_flex
+    try:
+        n = apply_flex(ibkr.parse_flex(ibkr.fetch_flex()))
+        with session() as s:
+            kv_set(s, "flex.refresh", {"state": "done", "at": utcnow().isoformat(), "positions": n})
+            kv_set(s, "job.flex", {"ok": True, "at": utcnow().isoformat(), "info": f"positions={n}"})
+    except Exception as e:  # noqa: BLE001
+        log.warning("flex refresh: %s", e)
+        with session() as s:
+            kv_set(s, "flex.refresh", {"state": "error", "at": utcnow().isoformat(), "error": str(e)[:300]})
+
+
+@app.post("/api/portfolio/refresh", dependencies=[Depends(guard)])
+def portfolio_refresh() -> dict:
+    """Ask IBKR for the Flex statement now (it takes up to two minutes); the page polls /api/portfolio."""
+    if not get_settings().flex_ready:
+        raise HTTPException(400, "כדי למשוך את התיק צריך IBKR_FLEX_TOKEN ו-IBKR_FLEX_QUERY_ID בקובץ המפתחות.")
+    with session() as s:
+        cur = kv_get(s, "flex.refresh") or {}
+        if cur.get("state") == "running" and (kv_age_seconds(s, "flex.refresh") or 1e9) < 300:
+            return {"started": False, "running": True}
+        kv_set(s, "flex.refresh", {"state": "running", "at": utcnow().isoformat()})
+    import threading
+    threading.Thread(target=_flex_refresh, daemon=True).start()
+    return {"started": True}
 
 
 class MetricRule(BaseModel):

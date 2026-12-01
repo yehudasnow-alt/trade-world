@@ -100,3 +100,46 @@ def test_runner_catch_up_runs_what_is_due_and_reports(isolated_env, monkeypatch)
         kv_set(s, "catchup", {"state": "done"})
     r.catch_up(quiet=True)
     assert "backup" not in calls and "universe" not in calls
+
+
+FLEX = """<FlexQueryResponse><FlexStatements count="1"><FlexStatement><OpenPositions>
+<OpenPosition assetCategory="STK" symbol="AAPL" position="30" costBasisPrice="150" markPrice="200" positionValue="6000" percentOfNAV="40" currency="USD" levelOfDetail="SUMMARY"/>
+<OpenPosition assetCategory="STK" symbol="VOO" position="10" costBasisPrice="400" markPrice="500" positionValue="5000" percentOfNAV="33" currency="USD" levelOfDetail="SUMMARY"/>
+</OpenPositions><EquitySummaryByReportDateInBase total="15000" cash="4000"/></FlexStatement></FlexStatements></FlexQueryResponse>"""
+
+
+def test_the_real_portfolio_in_full(isolated_env, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from metro import config, pipeline
+    from metro.api import app
+    from metro.sources import ibkr
+    universe.sync_universe()
+    pipeline.apply_flex(ibkr.parse_flex(FLEX))
+    with session() as s:  # Apple moved since the statement; VOO has no live price (not in the S&P 500 list)
+        s.add(Quote(ticker="AAPL", price=210, prev_close=200, ts=datetime(2026, 11, 10, 16), source="test"))
+    c = TestClient(app)
+    j = c.get("/api/portfolio").json()
+    h = {r["t"]: r for r in j["holdings"]}
+    a, v = h["AAPL"], h["VOO"]
+    assert a["qty"] == 30 and a["cost"] == 150 and a["px"] == 210 and a["value"] == 6300 and a["cost_total"] == 4500
+    assert a["pnl_usd"] == 1800 and round(a["pnl"], 1) == 40.0 and round(a["day_usd"]) == 300 and a["in_city"]
+    assert v["px"] == 500 and v["value"] == 5000 and v["pnl_usd"] == 1000 and not v["in_city"] and not v["live_px"]
+    T = j["totals"]
+    assert T["value"] == 11300 and T["cash"] == 4000 and T["nav"] == 15300 and T["pnl_usd"] == 2800 and T["count"] == 2
+    assert round(sum(r["w"] for r in j["holdings"]) + 4000 / 15300 * 100, 6) == 100
+    assert j["holdings"][0]["t"] == "AAPL"  # largest first
+    # refreshing needs the Flex keys; with them it runs in the background and reports back
+    assert c.post("/api/portfolio/refresh").status_code == 400
+    monkeypatch.setenv("IBKR_FLEX_TOKEN", "t")
+    monkeypatch.setenv("IBKR_FLEX_QUERY_ID", "q")
+    config.get_settings.cache_clear()
+    monkeypatch.setattr(ibkr, "fetch_flex", lambda *a, **k: FLEX.replace('position="30"', 'position="35"'))
+    assert c.post("/api/portfolio/refresh").json()["started"]
+    import time
+    for _ in range(50):
+        if c.get("/api/portfolio").json()["refresh"]["state"] == "done":
+            break
+        time.sleep(0.1)
+    j = c.get("/api/portfolio").json()
+    assert j["refresh"]["state"] == "done" and {r["t"]: r for r in j["holdings"]}["AAPL"]["qty"] == 35

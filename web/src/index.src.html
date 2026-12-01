@@ -174,6 +174,11 @@ button{cursor:pointer; background:none; border:0; padding:0}
 .hrow .w{height:5px; border-radius:3px; background:var(--line); position:relative; overflow:hidden}
 .hrow .w i{position:absolute; inset-block:0; inset-inline-start:0; background:var(--accent); border-radius:3px}
 .hrow .meta{grid-column:1 / 4; display:flex; flex-wrap:wrap; gap:4px 6px; align-items:center; font-size:11.5px; color:var(--ink-3)}
+.prow{display:grid; grid-template-columns:auto minmax(0,1fr) auto; gap:2px 8px; align-items:baseline; width:100%; padding:8px 10px; border-radius:11px; text-align:start}
+.prow:not([disabled]):hover{background:var(--accent-soft)} .prow[disabled]{cursor:default; opacity:1; color:inherit}
+.prow .t{font-family:var(--font-data); font-weight:700; font-size:14px} .prow .nm{font-size:11.5px; color:var(--ink-3); overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
+.prow b{font-size:13.5px; font-weight:600}
+.prow .l2, .prow .l3{grid-column:1 / 4; display:flex; flex-wrap:wrap; gap:2px 10px; font-size:11.5px; color:var(--ink-3)} .prow .l3 .num.up, .prow .l3 .num.down{font-weight:600}
 .pfsum{display:grid; grid-template-columns:1fr 1fr; gap:6px; padding:0 12px 8px}
 .pfsum div{display:flex; flex-direction:column; padding:7px 9px; border-radius:10px; background:color-mix(in srgb, var(--ink) 4%, transparent); min-width:0}
 .pfsum span{font-size:11px; color:var(--ink-3)} .pfsum b{font-size:13.5px; font-weight:600; white-space:nowrap}
@@ -2940,6 +2945,7 @@ function setMode(m){
   if (m === mode) return; mode = m; store.set(LS_PREFIX + 'mode', m);
   $('#modes').querySelectorAll('.mode').forEach(b => b.setAttribute('aria-pressed', b.dataset.m === m));
   renderLegend(); retarget(); placeBeams(); renderRail(); if (hoverI >= 0) { const i = hoverI; hoverI = -1; setHover(i); }
+  if (m === 'portfolio' && PF_VIEW !== 'paper') loadPortf();
   if (!$('#projPop').hidden) renderProj(); writeGhosts();
   dirty = true;
 }
@@ -2949,7 +2955,7 @@ function applyPfView(){ for (const c of C) c.hold = PF_VIEW === 'paper' ? (c.pap
 function setPfView(v){
   if (v === PF_VIEW) return; PF_VIEW = v; store.set(LS_PREFIX + 'pfview', v); applyPfView();
   if (mode === 'portfolio') { retarget(); placeBeams(); } renderRail(); if (CO) renderPanel(); dirty = true;
-  if (v === 'paper') loadPaper();
+  if (v === 'paper') loadPaper(); else loadPortf();
 }
 async function loadPaper(){ try { PAPER = await api('/api/paper'); if (mode === 'portfolio' && PF_VIEW === 'paper') renderRail(); } catch {} }
 function applyPaperReply(j){
@@ -3005,6 +3011,7 @@ function renderRail(){
     const unrl = hs.reduce((a, c) => a + (isNum(c.hold.cost) ? (c.px - c.hold.cost) * q(c) : 0), 0);
     const age = isNum(pf.age_s) ? (pf.age_s < 90 ? 'עכשיו' : pf.age_s < 3600 ? `לפני ${Math.round(pf.age_s / 60)} דק׳` : `לפני ${Math.round(pf.age_s / 3600)} שע׳`) : '';
     const srcTxt = paperV ? `תיק דמו · מחירים אמיתיים · ${marketOpen() ? 'הוראות מתבצעות עכשיו' : 'השוק סגור, הוראות שוק יתבצעו בפתיחה'}` : pf.source === 'ibkr_live' ? `חי מ-IB Gateway · ${age}` : pf.source === 'flex' ? `מדוח ה-Flex${age ? ' · ' + age : ''}` : 'תיק הדגמה';
+    if (!paperV && PORTF) return renderRealRail(rail, pf, bySec, total);
     rail.innerHTML = `<header><h2>${paperV ? 'תיק הדמו' : 'התיק שלי'}</h2><small>${hs.length} פוזיציות · ${N(total.toFixed(0) + '%')} מושקע</small></header>
       <div class="pfview"><div class="hsc" role="group" aria-label="איזה תיק להציג"><button type="button" data-pv="real" aria-pressed="${!paperV}">תיק אמיתי</button><button type="button" data-pv="paper" aria-pressed="${paperV}">תיק דמו</button></div></div>
       <div class="pfsum"><div><span>שווי התיק</span><b class="num">${fmtUsd(pf.nav ?? value, 0)}</b></div><div><span>היום</span><b class="num ${sg(day)}">${fmtUsd(day, 0)} · ${fmtPct(value - day ? day / (value - day) * 100 : 0)}</b></div>
@@ -3026,6 +3033,42 @@ function renderRail(){
     return `<li><button type="button" class="drow ${d === focusD ? 'on' : ''}" data-si="${d.si}"><span class="swi" style="background:${d.s.hue}">${secIcon(d.s, 13)}</span><span class="nm">${esc(d.s.he)}<em>${d.s.etf}${isNum(etf) && mode === 'market' ? ' ' + fmtPct(etf, 1) : ''}</em></span><span class="v num ${cls}">${v}</span><span class="br" title="${Math.round(up)}% מהחברות עלו"><i style="width:${up.toFixed(0)}%"></i></span></button></li>`; }).join('')}</ol>
     <footer>אי = סקטור · שדרה = תת-ענף · בניין = חברה, גובה = שווי</footer>`;
   rail.querySelectorAll('.drow').forEach(b => b.onclick = () => focusDistrict(DIST[+b.dataset.si]));
+}
+/* ---------- the real account in full: shares, average cost, value, profit ---------- */
+let PORTF = null, PORTF_T = 0;
+async function loadPortf(){
+  try { PORTF = await api('/api/portfolio'); } catch { return; }
+  if (mode === 'portfolio' && PF_VIEW !== 'paper') renderRail();
+  clearTimeout(PORTF_T);
+  if (PORTF.refresh?.state === 'running') PORTF_T = setTimeout(loadPortf, 5000);
+}
+const fmtQty = q => isNum(q) ? N((Math.abs(q) >= 100 ? Math.round(q) : +q.toFixed(4)).toLocaleString('en-US')) : '–';
+function renderRealRail(rail, pf, bySec, total){
+  const P = PORTF, T = P.totals || {}, H = P.holdings || [];
+  const age = isNum(P.age_s) ? (P.age_s < 90 ? 'עכשיו' : P.age_s < 3600 ? `לפני ${Math.round(P.age_s / 60)} דק׳` : P.age_s < 172800 ? `לפני ${Math.round(P.age_s / 3600)} שע׳` : `לפני ${Math.round(P.age_s / 86400)} ימים`) : '';
+  const rf = P.refresh || {}, busy = rf.state === 'running';
+  const src = P.source === 'ibkr_live' ? `חי מ-IB Gateway · ${age}` : CITY.mode === 'demo' ? 'תיק הדגמה' : `הכמויות מדוח ה-Flex של IBKR${age ? ' (' + age + ')' : ''} · המחירים עדכניים`;
+  const row = h => `<li><button type="button" class="prow" ${h.in_city && byT[h.t] ? `data-t="${esc(h.t)}"` : 'disabled'}>
+      <span class="t">${esc(h.t)}</span><span class="nm">${esc(h.n || (h.in_city ? '' : 'מחוץ ל-S&P 500'))}</span><b class="num">${fmtUsd(h.value, 0)}</b>
+      <span class="l2"><span class="num">${fmtQty(h.qty)} מניות</span>${isNum(h.cost) ? `<span>× ממוצע <span class="num">${fmtUsd(h.cost)}</span></span>` : ''}<span>עכשיו <span class="num">${fmtUsd(h.px)}</span>${h.live_px ? '' : ' <small title="אין מחיר חי למניה הזאת: לפי הדוח">(דוח)</small>'}</span></span>
+      <span class="l3"><span class="num ${sg(h.pnl_usd)}">${isNum(h.pnl_usd) ? (h.pnl_usd >= 0 ? '+' : '') + fmtUsd(h.pnl_usd, 0) : '–'} · ${fmtPct(h.pnl, 1)}</span><span>עלות <span class="num">${fmtUsd(h.cost_total, 0)}</span></span><span>משקל <span class="num">${isNum(h.w) ? N(h.w.toFixed(1) + '%') : '–'}</span></span><span class="num ${sg(h.chg)}" title="היום">היום ${isNum(h.day_usd) ? fmtUsd(h.day_usd, 0) : '–'}</span>${h.th ? `<span class="chip ${THESIS[h.th]?.[1] || ''}" style="height:19px">${THESIS[h.th]?.[0] || ''}</span>` : ''}</span>
+    </button></li>`;
+  rail.innerHTML = `<header><h2>התיק שלי</h2><small>${N(T.count || 0)} אחזקות${isNum(T.invested_pct) ? ` · ${N(T.invested_pct.toFixed(0) + '%')} מושקע` : ''}</small></header>
+    <div class="pfview"><div class="hsc" role="group" aria-label="איזה תיק להציג"><button type="button" data-pv="real" aria-pressed="true">תיק אמיתי</button><button type="button" data-pv="paper" aria-pressed="false">תיק דמו</button></div></div>
+    <div class="pfsum"><div><span>שווי כולל (מניות + מזומן)</span><b class="num">${fmtUsd(T.nav, 0)}</b></div><div><span>היום</span><b class="num ${sg(T.day_usd)}">${fmtUsd(T.day_usd, 0)} · ${fmtPct(T.day_pct)}</b></div>
+      <div><span>רווח לא ממומש</span><b class="num ${sg(T.pnl_usd)}">${fmtUsd(T.pnl_usd, 0)} · ${fmtPct(T.pnl_pct, 1)}</b></div><div><span>מזומן</span><b class="num">${isNum(T.cash) ? fmtUsd(T.cash, 0) : '–'}</b></div>
+      <div><span>במניות</span><b class="num">${fmtUsd(T.value, 0)}</b></div><div><span>עלות הקנייה</span><b class="num">${fmtUsd(T.cost, 0)}</b></div></div>
+    ${Object.keys(bySec).length ? `<div class="expo"><div class="bar">${Object.entries(bySec).map(([si, w]) => `<i style="width:${(w / Math.max(total, 1) * 100).toFixed(1)}%;background:${SECTORS[si].hue}" title="${SECTORS[si].he}"></i>`).join('')}</div></div>` : ''}
+    <ol class="plist">${H.map(row).join('') || `<li class="note" style="padding:12px">${P.flex_ready ? 'עוד לא נמשך תיק מ-IBKR. לחץ "רענן את התיק".' : 'כדי לראות את התיק האמיתי צריך להגדיר IBKR_FLEX_TOKEN ו-IBKR_FLEX_QUERY_ID בקובץ המפתחות.'}</li>`}</ol>
+    ${rf.state === 'error' ? `<p class="note warn" style="margin:0 12px 8px">המשיכה מ-IBKR נכשלה: ${esc(rf.error || '')}</p>` : ''}
+    <footer style="display:flex;gap:8px;align-items:center;justify-content:space-between;flex-wrap:wrap"><span><i class="dot ${P.source === 'ibkr_live' ? 'ok' : ''}"></i>${src}</span>${P.flex_ready && CITY.mode !== 'demo' ? `<button type="button" class="btn2 ghost" id="pfRefresh" ${busy ? 'disabled' : ''} style="height:28px;padding:0 10px;font-size:12px">${busy ? 'מושך מ-IBKR… (עד 2 דק׳)' : 'רענן את התיק'}</button>` : ''}</footer>`;
+  rail.querySelectorAll('.prow[data-t]').forEach(b => b.onclick = () => select(byT[b.dataset.t].i));
+  rail.querySelectorAll('[data-pv]').forEach(b => b.onclick = () => setPfView(b.dataset.pv));
+  const rb = $('#pfRefresh'); if (rb) rb.onclick = async () => {
+    rb.disabled = true; rb.textContent = 'מושך מ-IBKR… (עד 2 דק׳)';
+    try { await api('/api/portfolio/refresh', { method: 'POST' }); } catch (e) { toast(e.message || 'המשיכה נכשלה'); }
+    loadPortf();
+  };
 }
 function toggleRail(force){ const el = $('#rail'); const on = force ?? !el.classList.contains('show'); el.classList.toggle('show', on); $('#railBtn').setAttribute('aria-expanded', on); }
 $('#railBtn').onclick = () => toggleRail();
@@ -3309,6 +3352,7 @@ async function refreshCity(){
     const city = await api('/api/city');
     for (const r of city.companies) { const c = byT[r.t]; if (c) { Object.assign(c, r); c.realHold = r.hold; } }
     CITY.paper = city.paper; applyPfView(); if (PF_VIEW === 'paper' && mode === 'portfolio') loadPaper();
+    if (PF_VIEW !== 'paper' && mode === 'portfolio') loadPortf();
     // heights follow market cap as it moves: the tallest company sets the scale, every building eases to its new height
     const caps = C.map(c => c.cap).filter(v => isNum(v) && v > 0);
     if (caps.length) { CAP_MAX = Math.max(...caps); for (const c of C) if (isNum(c.cap) && c.cap > 0) c.capv = c.cap; }
@@ -3400,7 +3444,8 @@ async function boot(){
   if (!DEMO) { setInterval(pollQuotes, 20000); setInterval(refreshCity, 120000); setInterval(loadStatus, 60000); }
   setInterval(() => { if (!DEMO) return; renderStrip(); }, 30000);
   const hashT = decodeURIComponent(location.hash.slice(1)).toUpperCase(); if (hashT && byT[hashT]) setTimeout(() => select(byT[hashT].i), 2300);
-  window.__metro = { get C(){ return C; }, setHScale, controls, refresh: () => refreshCity(), heightOf: t => tgt[byT[t].i].h, pick: (x, y) => { const h = pick(x, y); return { b: h.b, d: h.d?.s.en }; }, stats: () => ({ calls: renderer.info.render.calls, tris: renderer.info.render.triangles, trees: treeMesh.count, zebras: zebraMesh.count, dashes: laneMesh.count, cars: CARS.length }), where: t => { const c = byT[t]; return { p: proj(c.x, c.topY, c.z), view: { ...camera.view }, aspect: camera.aspect, dist: camera.position.distanceTo(controls.target), tgt: controls.target.toArray(), VO: { ...VO } }; }, select, setMode, focusDistrict, closePanel, goHome, openSearch, openBrief, get mode(){ return mode; }, setTab: t => { panelTab = t; if (CO) renderPanel(); }, ghosts: () => ghostP.some(m => m.visible) || ghostA.some(m => m.visible) };
+  if (mode === 'portfolio' && PF_VIEW !== 'paper') loadPortf();
+  window.__metro = { get C(){ return C; }, setHScale, controls, refresh: () => refreshCity(), heightOf: t => tgt[byT[t].i].h, pick: (x, y) => { const h = pick(x, y); return { b: h.b, d: h.d?.s.en }; }, stats: () => ({ calls: renderer.info.render.calls, tris: renderer.info.render.triangles, trees: treeMesh.count, zebras: zebraMesh.count, dashes: laneMesh.count, cars: CARS.length }), where: t => { const c = byT[t]; return { p: proj(c.x, c.topY, c.z), view: { ...camera.view }, aspect: camera.aspect, dist: camera.position.distanceTo(controls.target), tgt: controls.target.toArray(), VO: { ...VO } }; }, select, setMode, focusDistrict, closePanel, goHome, openSearch, openBrief, get mode(){ return mode; }, setPfView, setTab: t => { panelTab = t; if (CO) renderPanel(); }, ghosts: () => ghostP.some(m => m.visible) || ghostA.some(m => m.visible) };
 }
 boot();
 </script>

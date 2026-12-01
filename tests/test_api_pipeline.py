@@ -51,7 +51,7 @@ def test_status_brief_search_portfolio(client):
     assert st["mode"] == "demo" and st["sources"]["sec"]["state"] == "never"
     assert client.get("/api/search?q=nvid").json()[0]["t"] == "NVDA"
     pf = client.get("/api/portfolio").json()
-    assert len(pf["holdings"]) == 8 and abs(sum(pf["by_sector"].values()) - 86) < 1e-6
+    assert len(pf["holdings"]) == 8 and abs(sum(pf["by_sector"].values()) - 86) < 0.5  # weights follow today's prices
     b = client.get("/api/brief").json()
     assert b["portfolio"] and "תדריך בוקר" in brief.to_text(b)
 
